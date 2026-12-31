@@ -1,0 +1,6 @@
+{
+  "name": "香港 2026：上車風雲 GTA",
+  "description": "3D 開放世界 2026 香港維港駕駛與 GTA 動作模擬遊戲：揸紅的接單、步行搶車、飛越維港、五星通緝警匪追逐、真實香港地標與實時 OSM 3D 建築。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
