@@ -1,0 +1,14 @@
+{
+  "source": "Mixamo (free downloads, Adobe account)",
+  "note": "Raw FBX not redistributed in this public repo; clips embedded in GLBs.",
+  "protagonist": {
+    "base_character": "Brian (bald; real hairstyles fitted from other Mixamo characters)",
+    "clips": ["idle","walk","run","enter_car","drive","exit_car","phone_talk","phone_walk","aim","shoot","reload","crouch_idle","crouch_walk","injured_walk","pickup","push","climb","swim","sit","drink","fall","get_up"],
+    "hairstyles": ["Hair_real_short","Hair_real_suit","Hair_real_curly","Hair_real_woman_short","Hair_real_afro","Hair_real_ponytail","Hair_real_bob","Hair_real_bun"],
+    "missing": "Eating animation not found on Mixamo"
+  },
+  "pedestrians": {
+    "count": 18,
+    "clips_each": ["idle","walk","run","phone_walk","sit","drink"]
+  }
+}
