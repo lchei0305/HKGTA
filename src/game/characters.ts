@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+function makeGltfLoader(): GLTFLoader {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  return loader;
+}
 
 export interface ArticulatedHumanoid {
   root: THREE.Group;
@@ -318,6 +325,94 @@ export function updateHumanoidAnimation(
 }
 
 /**
+ * Builds an articulated rig from a loaded GLB (Mixamo / Blender export).
+ * Clip selection prefers exact idle/walk/run names so e.g. holding_walk
+ * never replaces the plain walk cycle.
+ */
+function buildGlbRig(
+  gltf: { scene: THREE.Group; animations: THREE.AnimationClip[] },
+  contactShadowTex: THREE.CanvasTexture,
+  targetHeight = 1.75
+): ArticulatedHumanoid {
+  const model = gltf.scene;
+
+  // Auto-normalize bounding box to target height standing flush on y = 0
+  const box = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const height = size.y > 0.01 ? size.y : targetHeight;
+  const scale = targetHeight / height;
+  model.scale.setScalar(scale);
+
+  const scaledBox = new THREE.Box3().setFromObject(model);
+  model.position.y -= scaledBox.min.y;
+  model.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+    // Default hairstyle only; customization UI switches Hair_* visibility.
+    if (o.name.startsWith('Hair_') && o.name !== 'Hair_real_short') {
+      o.visible = false;
+    }
+  });
+
+  const root = new THREE.Group();
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15, 1.15),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.5,
+    })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.03;
+  root.add(shadow, model);
+
+  const mixer = new THREE.AnimationMixer(model);
+  const actions: NonNullable<ArticulatedHumanoid['customActions']> = {};
+  const byName = new Map(gltf.animations.map((c) => [c.name.toLowerCase(), c]));
+  const pick = (...names: string[]) => {
+    for (const n of names) {
+      const clip = byName.get(n);
+      if (clip) return mixer.clipAction(clip);
+    }
+    return undefined;
+  };
+  actions.idle = pick('idle', 'fighting_idle', 'sitting_idle');
+  actions.walk = pick('walk', 'walking', 'holding_walk');
+  actions.run = pick('run', 'running', 'sprint');
+  if (!actions.idle && gltf.animations[0]) {
+    actions.idle = mixer.clipAction(gltf.animations[0]);
+  }
+  if (!actions.walk) actions.walk = actions.idle;
+  if (actions.idle) {
+    actions.idle.play();
+    actions.active = actions.idle;
+  }
+
+  const dummy = new THREE.Group();
+  return {
+    root,
+    hips: dummy,
+    spine: dummy,
+    head: dummy,
+    leftShoulder: dummy,
+    leftElbow: dummy,
+    rightShoulder: dummy,
+    rightElbow: dummy,
+    leftHip: dummy,
+    leftKnee: dummy,
+    rightHip: dummy,
+    rightKnee: dummy,
+    customMixer: mixer,
+    customActions: actions,
+  };
+}
+
+/**
  * Loads ANY user-supplied Mixamo or Blender rigged .glb file as the GTA playable third-person avatar!
  */
 export async function loadCustomGlbAvatar(
@@ -325,81 +420,23 @@ export async function loadCustomGlbAvatar(
   contactShadowTex: THREE.CanvasTexture
 ): Promise<ArticulatedHumanoid> {
   const url = URL.createObjectURL(file);
-  const loader = new GLTFLoader();
-
   try {
-    const gltf = await loader.loadAsync(url);
-    const model = gltf.scene;
-
-    // Auto-normalize bounding box to 1.75m tall standing flush on y = 0
-    const box = new THREE.Box3().setFromObject(model);
-    const size = new THREE.Vector3();
-    box.getSize(size);
-    const height = size.y > 0.01 ? size.y : 1.75;
-    const scale = 1.75 / height;
-    model.scale.setScalar(scale);
-
-    const scaledBox = new THREE.Box3().setFromObject(model);
-    model.position.y -= scaledBox.min.y;
-    model.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
-
-    const root = new THREE.Group();
-    const shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.15, 1.15),
-      new THREE.MeshBasicMaterial({
-        map: contactShadowTex,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0.5,
-      })
-    );
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.03;
-    root.add(shadow, model);
-
-    const mixer = new THREE.AnimationMixer(model);
-    const actions: NonNullable<ArticulatedHumanoid['customActions']> = {};
-    for (const clip of gltf.animations) {
-      const lower = clip.name.toLowerCase();
-      const action = mixer.clipAction(clip);
-      if (lower.includes('idle')) actions.idle = action;
-      else if (lower.includes('run') || lower.includes('sprint')) actions.run = action;
-      else if (lower.includes('walk')) actions.walk = action;
-    }
-    if (!actions.idle && gltf.animations[0]) {
-      actions.idle = mixer.clipAction(gltf.animations[0]);
-    }
-    if (!actions.walk && gltf.animations[0]) {
-      actions.walk = actions.idle;
-    }
-    if (actions.idle) {
-      actions.idle.play();
-      actions.active = actions.idle;
-    }
-
-    const dummy = new THREE.Group();
-    return {
-      root,
-      hips: dummy,
-      spine: dummy,
-      head: dummy,
-      leftShoulder: dummy,
-      leftElbow: dummy,
-      rightShoulder: dummy,
-      rightElbow: dummy,
-      leftHip: dummy,
-      leftKnee: dummy,
-      rightHip: dummy,
-      rightKnee: dummy,
-      customMixer: mixer,
-      customActions: actions,
-    };
+    const gltf = await makeGltfLoader().loadAsync(url);
+    return buildGlbRig(gltf, contactShadowTex);
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+/**
+ * Loads a bundled Mixamo / Blender .glb from the app's own public/models/
+ * (player + pedestrian models shipped in this repo). See assets/README.md.
+ */
+export async function loadGlbAvatarFromUrl(
+  url: string,
+  contactShadowTex: THREE.CanvasTexture,
+  targetHeight = 1.75
+): Promise<ArticulatedHumanoid> {
+  const gltf = await makeGltfLoader().loadAsync(url);
+  return buildGlbRig(gltf, contactShadowTex, targetHeight);
 }

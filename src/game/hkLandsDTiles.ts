@@ -231,6 +231,11 @@ export class HKLandsD3DTiles {
         bestY = h.point.y;
       }
     }
+    // Tiles stream in over time: early on, the only hit at the spawn point
+    // may be a skyscraper roof (seen at 72m in Central). Refuse to lock
+    // onto a surface far from street level; caller keeps probing until
+    // the real road tile arrives.
+    if (bestDiff > 12) return null;
     return bestY;
   }
 

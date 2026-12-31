@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudioEngine } from './audio';
 import {
   createArticulatedHumanoid,
   loadCustomGlbAvatar,
+  loadGlbAvatarFromUrl,
   updateHumanoidAnimation,
   type ArticulatedHumanoid,
 } from './characters';
@@ -157,6 +157,9 @@ export class HK2026GameEngine {
 
   // Dynamic Entities on Real Hong Kong LandsD Streets
   private pedestrians: StreetPedestrian[] = [];
+  // Bundled Mixamo/Blender GLB pedestrian rigs (public/models/pedestrians/),
+  // loaded once and reused across respawns; null until loaded / on failure.
+  private pedGlbPool: (ArticulatedHumanoid | null)[] = Array(18).fill(null);
   private traffic: TrafficCar[] = [];
   private police: PoliceCar[] = [];
 
@@ -206,29 +209,27 @@ export class HK2026GameEngine {
     this.isSoftwareGl = detectSoftwareWebGL();
     this.audio = new GameAudioEngine();
 
+    // PS2 look (reference: @unemployed_corp cutscene style): no anti-aliasing,
+    // 1x pixel ratio + pixelated upscale, flat colours, chunky shadows.
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.setPixelRatio(1);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
     );
 
     container.innerHTML = '';
+    this.renderer.domElement.style.imageRendering = 'pixelated';
     container.appendChild(this.renderer.domElement);
 
-    // Scene + Studio PMREM Environment for crisp metallic vehicle reflections
     this.scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
 
     // Camera (far plane 6000m so entire real Hong Kong skyline & Victoria Peak stay visible!)
     this.camera = new THREE.PerspectiveCamera(
@@ -245,7 +246,7 @@ export class HK2026GameEngine {
     this.keyLight = new THREE.DirectionalLight(0xfff7e6, 1.8);
     this.keyLight.position.set(140, 260, 110);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.mapSize.set(512, 512);
     this.keyLight.shadow.camera.left = -90;
     this.keyLight.shadow.camera.right = 90;
     this.keyLight.shadow.camera.top = 90;
@@ -375,6 +376,9 @@ export class HK2026GameEngine {
     // 8. Spawn 18 Animated Hong Kong Street Pedestrians & 10 Live Hong Kong AI Traffic Vehicles!
     this.spawnPedestriansAroundPlayer();
     this.spawnTrafficAroundPlayer();
+    // Swap code-built dolls for the bundled Blender/Mixamo GLB models
+    // (player + 18 pedestrians) as soon as they finish loading.
+    void this.loadBundledModels();
 
     // 9. Apply Real Daylight Atmosphere (shows off LandsD 2026 photogrammetry at full crispness!)
     this.setWeather('day');
@@ -440,7 +444,9 @@ export class HK2026GameEngine {
       const dist = 10 + Math.random() * 52;
       const x = this.px + Math.cos(ang) * dist;
       const z = this.pz + Math.sin(ang) * dist;
-      const rig = createArticulatedHumanoid(this.textures.contactShadow, false, i);
+      const rig =
+        this.pedGlbPool[i] ??
+        createArticulatedHumanoid(this.textures.contactShadow, false, i);
       rig.root.position.set(x, this.py, z);
       const heading = Math.random() * Math.PI * 2;
       rig.root.rotation.y = heading;
@@ -508,6 +514,53 @@ export class HK2026GameEngine {
   }
 
   /**
+   * Loads the bundled Blender/Mixamo models shipped in public/models/:
+   * the Hong Kong PS2-style protagonist as default player and hk-01..18 as the
+   * 18 street pedestrians. Each GLB embeds 21 Mixamo clips (idle/walk/run
+   * drive locomotion). Code-built dolls stay as fallback if a file fails.
+   */
+  private async loadBundledModels() {
+    const base = import.meta.env.BASE_URL || '/';
+    const playerUrl = `${base}models/player/hk-protagonist.glb`;
+    try {
+      const rig = await loadGlbAvatarFromUrl(playerUrl, this.textures.contactShadow);
+      if (!this.customAvatarName) {
+        if (this.mode === 'foot') this.scene.remove(this.footRig.root);
+        this.footRig = rig;
+        this.customAvatarName = 'hk-protagonist (PS2)';
+        if (this.mode === 'foot') {
+          this.footRig.root.position.set(this.px, this.py, this.pz);
+          this.footRig.root.rotation.y = this.heading;
+          this.scene.add(this.footRig.root);
+        }
+        this.emitHud();
+      }
+    } catch {
+      // Keep the code-built protagonist as fallback.
+    }
+
+    await Promise.allSettled(
+      this.pedGlbPool.map(async (_, i) => {
+        const n = String(i + 1).padStart(2, '0');
+        const rig = await loadGlbAvatarFromUrl(
+          `${base}models/pedestrians/hk-${n}.glb`,
+          this.textures.contactShadow,
+          1.68 + (i % 5) * 0.04
+        );
+        this.pedGlbPool[i] = rig;
+        const ped = this.pedestrians[i];
+        if (ped && ped.rig !== rig) {
+          rig.root.position.copy(ped.rig.root.position);
+          rig.root.rotation.copy(ped.rig.root.rotation);
+          this.scene.remove(ped.rig.root);
+          ped.rig = rig;
+          this.scene.add(rig.root);
+        }
+      })
+    );
+  }
+
+  /**
    * Lets the user import ANY Mixamo or Blender rigged .glb file as their playable third-person avatar!
    */
   public async importCustomAvatar(file: File) {
@@ -543,7 +596,7 @@ export class HK2026GameEngine {
 
     if (w === 'day') {
       this.scene.background = new THREE.Color(0x9bc9e8);
-      this.scene.fog = new THREE.FogExp2(0xa8d3ee, 0.00038);
+      this.scene.fog = new THREE.FogExp2(0xa8d3ee, 0.0011); // PS2 draw-distance haze
       this.keyLight.color.setHex(0xfff9eb);
       this.keyLight.intensity = 1.9;
       this.hemiLight.color.setHex(0xe0f2fe);
